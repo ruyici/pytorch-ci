@@ -18,6 +18,11 @@ on:
         required: true
         type: choice
         options: [core, full]
+      pytorch_build_flags:
+        description: Optional build assignments, one NAME=VALUE per line
+        default: ""
+        required: false
+        type: string
   repository_dispatch:
     types: [pytorch-upstream-pr-ci]
 
@@ -36,6 +41,9 @@ jobs:
     timeout-minutes: 850
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Resolve Jenkins parameters
         id: params
         shell: bash
@@ -44,9 +52,11 @@ jobs:
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
           INPUT_TOTAL_SHARDS: ${{ inputs.total_shards }}
           INPUT_TEST_SUITE: ${{ inputs.test_suite }}
+          INPUT_BUILD_FLAGS: ${{ inputs.pytorch_build_flags }}
           DISPATCH_PR_NUMBER: ${{ github.event.client_payload.pr_number }}
           DISPATCH_TOTAL_SHARDS: ${{ github.event.client_payload.total_shards }}
           DISPATCH_TEST_SUITE: ${{ github.event.client_payload.test_suite }}
+          DISPATCH_BUILD_FLAGS: ${{ github.event.client_payload.pytorch_build_flags }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -55,15 +65,37 @@ jobs:
             NUMBER=$DISPATCH_PR_NUMBER
             TOTAL_SHARDS=${DISPATCH_TOTAL_SHARDS:-4}
             TEST_SUITE=${DISPATCH_TEST_SUITE:-core}
+            BUILD_FLAGS=$DISPATCH_BUILD_FLAGS
           else
             NUMBER=$INPUT_PR_NUMBER
             TOTAL_SHARDS=$INPUT_TOTAL_SHARDS
             TEST_SUITE=$INPUT_TEST_SUITE
+            BUILD_FLAGS=$INPUT_BUILD_FLAGS
           fi
 
           [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]]
           [[ "$TOTAL_SHARDS" =~ ^[1-9][0-9]*$ ]]
           [[ "$TEST_SUITE" =~ ^(core|full)$ ]]
+
+          : > "$RUNNER_TEMP/pytorch-build-flags"
+          while IFS= read -r assignment || [[ -n "$assignment" ]]; do
+            assignment=${assignment%$'\r'}
+            [[ -z "$assignment" ]] && continue
+            if [[ ! "$assignment" =~ ^(USE_|BUILD_|CMAKE_|TORCH_)[A-Z0-9_]*=.*$ ]]; then
+              echo "ERROR: invalid PyTorch build flag: $assignment" >&2
+              exit 2
+            fi
+            name=${assignment%%=*}
+            if [[ "$name" =~ (TOKEN|PASSWORD|SECRET|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY) ]]; then
+              echo "ERROR: sensitive build flag names are not allowed: $name" >&2
+              exit 2
+            fi
+            printf '%s\n' "$assignment" >> "$RUNNER_TEMP/pytorch-build-flags"
+            printf 'PyTorch build flag: %s\n' "$assignment"
+          done <<< "$BUILD_FLAGS"
+          if [[ ! -s "$RUNNER_TEMP/pytorch-build-flags" ]]; then
+            echo "PyTorch build flags: defaults"
+          fi
 
           PR_JSON=$(curl --fail --silent --show-error --location \
             --retry 5 \
@@ -93,6 +125,8 @@ jobs:
         run: |
           set -euo pipefail
 
+          BUILD_FLAGS=$(<"$RUNNER_TEMP/pytorch-build-flags")
+
           set +e
           bash /home/jenkins/scripts/jenkins-run-crcr.sh \
             "${{ steps.params.outputs.base_sha }}" \
@@ -101,7 +135,8 @@ jobs:
             "$TOTAL_SHARDS" \
             0 \
             "$TEST_SUITE" \
-            wheel | tee jenkins.log
+            wheel \
+            "$BUILD_FLAGS" | tee jenkins.log
           JENKINS_RC=${PIPESTATUS[0]}
           set -e
 
