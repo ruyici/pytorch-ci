@@ -16,3 +16,16 @@ BUILD_TEST=0
 
 The workflow prints only these validated assignments. It never prints the full
 environment, which contains the Jenkins API token.
+
+Additional tests and their runtime environment can be supplied with
+`pytorch_extra_tests` and `pytorch_test_env`. For torq-tile, use:
+
+```text
+pytorch_extra_tests:
+test_torq_tile
+
+pytorch_test_env:
+OPENBLAS_CORETYPE=RISCV64_GENERIC
+PYTORCH_TEST_WITH_TORQ_TILE=1
+TORCH_TORQ_TILE=1
+```

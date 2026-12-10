@@ -23,6 +23,16 @@ on:
         default: ""
         required: false
         type: string
+      pytorch_extra_tests:
+        description: Optional additional tests, one per line
+        default: ""
+        required: false
+        type: string
+      pytorch_test_env:
+        description: Optional test environment assignments, one NAME=VALUE per line
+        default: ""
+        required: false
+        type: string
   repository_dispatch:
     types: [pytorch-upstream-pr-ci]
 
@@ -53,10 +63,14 @@ jobs:
           INPUT_TOTAL_SHARDS: ${{ inputs.total_shards }}
           INPUT_TEST_SUITE: ${{ inputs.test_suite }}
           INPUT_BUILD_FLAGS: ${{ inputs.pytorch_build_flags }}
+          INPUT_EXTRA_TESTS: ${{ inputs.pytorch_extra_tests }}
+          INPUT_TEST_ENV: ${{ inputs.pytorch_test_env }}
           DISPATCH_PR_NUMBER: ${{ github.event.client_payload.pr_number }}
           DISPATCH_TOTAL_SHARDS: ${{ github.event.client_payload.total_shards }}
           DISPATCH_TEST_SUITE: ${{ github.event.client_payload.test_suite }}
           DISPATCH_BUILD_FLAGS: ${{ github.event.client_payload.pytorch_build_flags }}
+          DISPATCH_EXTRA_TESTS: ${{ github.event.client_payload.pytorch_extra_tests }}
+          DISPATCH_TEST_ENV: ${{ github.event.client_payload.pytorch_test_env }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -66,11 +80,15 @@ jobs:
             TOTAL_SHARDS=${DISPATCH_TOTAL_SHARDS:-4}
             TEST_SUITE=${DISPATCH_TEST_SUITE:-core}
             BUILD_FLAGS=$DISPATCH_BUILD_FLAGS
+            EXTRA_TESTS=$DISPATCH_EXTRA_TESTS
+            TEST_ENV=$DISPATCH_TEST_ENV
           else
             NUMBER=$INPUT_PR_NUMBER
             TOTAL_SHARDS=$INPUT_TOTAL_SHARDS
             TEST_SUITE=$INPUT_TEST_SUITE
             BUILD_FLAGS=$INPUT_BUILD_FLAGS
+            EXTRA_TESTS=$INPUT_EXTRA_TESTS
+            TEST_ENV=$INPUT_TEST_ENV
           fi
 
           [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]]
@@ -82,7 +100,7 @@ jobs:
             assignment=${assignment%$'\r'}
             [[ -z "$assignment" ]] && continue
             if [[ ! "$assignment" =~ ^(USE_|BUILD_|CMAKE_|TORCH_)[A-Z0-9_]*=.*$ ]]; then
-              echo "ERROR: invalid PyTorch build flag: $assignment" >&2
+              echo "ERROR: invalid PyTorch build flag assignment" >&2
               exit 2
             fi
             name=${assignment%%=*}
@@ -91,11 +109,40 @@ jobs:
               exit 2
             fi
             printf '%s\n' "$assignment" >> "$RUNNER_TEMP/pytorch-build-flags"
-            printf 'PyTorch build flag: %s\n' "$assignment"
+            printf 'PyTorch build flag: %s\n' "$name"
           done <<< "$BUILD_FLAGS"
           if [[ ! -s "$RUNNER_TEMP/pytorch-build-flags" ]]; then
             echo "PyTorch build flags: defaults"
           fi
+
+          : > "$RUNNER_TEMP/pytorch-extra-tests"
+          while IFS= read -r test || [[ -n "$test" ]]; do
+            test=${test%$'\r'}
+            [[ -z "$test" ]] && continue
+            if [[ "$test" == -* || ! "$test" =~ ^[A-Za-z0-9_./-]+$ ]]; then
+              echo "ERROR: invalid extra test name: $test" >&2
+              exit 2
+            fi
+            printf '%s\n' "$test" >> "$RUNNER_TEMP/pytorch-extra-tests"
+            printf 'PyTorch extra test: %s\n' "$test"
+          done <<< "$EXTRA_TESTS"
+
+          : > "$RUNNER_TEMP/pytorch-test-env"
+          while IFS= read -r assignment || [[ -n "$assignment" ]]; do
+            assignment=${assignment%$'\r'}
+            [[ -z "$assignment" ]] && continue
+            if [[ ! "$assignment" =~ ^[A-Z][A-Z0-9_]*=.*$ ]]; then
+              echo "ERROR: invalid test environment assignment: ${assignment%%=*}" >&2
+              exit 2
+            fi
+            name=${assignment%%=*}
+            if [[ "$name" =~ (TOKEN|PASSWORD|SECRET|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY) ]]; then
+              echo "ERROR: sensitive test environment names are not allowed: $name" >&2
+              exit 2
+            fi
+            printf '%s\n' "$assignment" >> "$RUNNER_TEMP/pytorch-test-env"
+            printf 'PyTorch test environment: %s\n' "$name"
+          done <<< "$TEST_ENV"
 
           PR_JSON=$(curl --fail --silent --show-error --location \
             --retry 5 \
@@ -126,6 +173,8 @@ jobs:
           set -euo pipefail
 
           BUILD_FLAGS=$(<"$RUNNER_TEMP/pytorch-build-flags")
+          EXTRA_TESTS=$(<"$RUNNER_TEMP/pytorch-extra-tests")
+          TEST_ENV=$(<"$RUNNER_TEMP/pytorch-test-env")
 
           set +e
           bash /home/jenkins/scripts/jenkins-run-crcr.sh \
@@ -136,7 +185,9 @@ jobs:
             0 \
             "$TEST_SUITE" \
             wheel \
-            "$BUILD_FLAGS" | tee jenkins.log
+            "$BUILD_FLAGS" \
+            "$EXTRA_TESTS" \
+            "$TEST_ENV" | tee jenkins.log
           JENKINS_RC=${PIPESTATUS[0]}
           set -e
 
