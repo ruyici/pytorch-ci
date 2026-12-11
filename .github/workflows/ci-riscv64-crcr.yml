@@ -29,7 +29,7 @@ on:
         required: false
         type: string
       pytorch_test_env:
-        description: Optional test environment assignments, one NAME=VALUE per line
+        description: Optional test environment assignments, comma separated
         default: ""
         required: false
         type: string
@@ -89,6 +89,7 @@ jobs:
             BUILD_FLAGS=$INPUT_BUILD_FLAGS
             EXTRA_TESTS=$INPUT_EXTRA_TESTS
             TEST_ENV=$INPUT_TEST_ENV
+            TEST_ENV=${TEST_ENV//,/$'\n'}
           fi
 
           [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]]
@@ -130,6 +131,8 @@ jobs:
           : > "$RUNNER_TEMP/pytorch-test-env"
           while IFS= read -r assignment || [[ -n "$assignment" ]]; do
             assignment=${assignment%$'\r'}
+            assignment=${assignment#"${assignment%%[![:space:]]*}"}
+            assignment=${assignment%"${assignment##*[![:space:]]}"}
             [[ -z "$assignment" ]] && continue
             if [[ ! "$assignment" =~ ^[A-Z][A-Z0-9_]*=.*$ ]]; then
               echo "ERROR: invalid test environment assignment: ${assignment%%=*}" >&2

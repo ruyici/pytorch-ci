@@ -18,14 +18,16 @@ The workflow prints only these validated assignments. It never prints the full
 environment, which contains the Jenkins API token.
 
 Additional tests and their runtime environment can be supplied with
-`pytorch_extra_tests` and `pytorch_test_env`. For torq-tile, use:
+`pytorch_extra_tests` and `pytorch_test_env`. The manual workflow uses a
+single-line field, so enter comma-separated assignments there; commas cannot
+be included in manual-input values. A `repository_dispatch` payload continues
+to use newline-separated assignments and preserves commas in values. For
+torq-tile, use:
 
 ```text
 pytorch_extra_tests:
 test_torq_tile
 
 pytorch_test_env:
-OPENBLAS_CORETYPE=RISCV64_GENERIC
-PYTORCH_TEST_WITH_TORQ_TILE=1
-TORCH_TORQ_TILE=1
+OPENBLAS_CORETYPE=RISCV64_GENERIC,PYTORCH_TEST_WITH_TORQ_TILE=1,TORCH_TORQ_TILE=1
 ```
