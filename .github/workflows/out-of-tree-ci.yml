@@ -1,0 +1,58 @@
+name: PyTorch Out-of-Tree Dispatch
+
+on:
+  repository_dispatch:
+    types: [pull_request, push]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  receive:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout receiver
+        uses: actions/checkout@v4
+
+      - name: Validate CRCR event
+        id: event
+        env:
+          DISPATCH_ACTION: ${{ github.event.action }}
+        run: python3 scripts/validate_crcr_event.py "$GITHUB_EVENT_PATH" "$GITHUB_OUTPUT" "$DISPATCH_ACTION"
+
+      - name: Dispatch RISC-V CI
+        if: steps.event.outputs.run_ci == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_NUMBER: ${{ steps.event.outputs.pr_number }}
+          EXPECTED_HEAD_SHA: ${{ steps.event.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          jq -n \
+            --arg ref "$DEFAULT_BRANCH" \
+            --arg pr_number "$PR_NUMBER" \
+            --arg expected_head_sha "$EXPECTED_HEAD_SHA" \
+            '{
+              ref: $ref,
+              inputs: {
+                pr_number: $pr_number,
+                expected_head_sha: $expected_head_sha,
+                total_shards: "4",
+                test_suite: "core",
+                pytorch_build_flags: "",
+                pytorch_extra_tests: "",
+                pytorch_test_env: ""
+              }
+            }' | gh api \
+              --method POST \
+              "/repos/${GITHUB_REPOSITORY}/actions/workflows/ci-riscv64-crcr.yml/dispatches" \
+              --input -
+
+      - name: Record ignored event
+        if: steps.event.outputs.run_ci != 'true'
+        env:
+          REASON: ${{ steps.event.outputs.reason }}
+        run: |
+          printf 'CRCR event ignored: %s\n' "$REASON"

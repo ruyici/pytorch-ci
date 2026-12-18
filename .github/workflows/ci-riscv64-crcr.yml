@@ -7,6 +7,11 @@ on:
         description: Upstream pytorch/pytorch PR number
         required: true
         type: string
+      expected_head_sha:
+        description: Optional expected PR head SHA for CRCR-dispatched runs
+        default: ""
+        required: false
+        type: string
       total_shards:
         description: Number of core-test shards
         default: "4"
@@ -33,9 +38,6 @@ on:
         default: ""
         required: false
         type: string
-  repository_dispatch:
-    types: [pytorch-upstream-pr-ci]
-
 permissions:
   contents: read
 
@@ -58,41 +60,31 @@ jobs:
         id: params
         shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+          INPUT_EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
           INPUT_TOTAL_SHARDS: ${{ inputs.total_shards }}
           INPUT_TEST_SUITE: ${{ inputs.test_suite }}
           INPUT_BUILD_FLAGS: ${{ inputs.pytorch_build_flags }}
           INPUT_EXTRA_TESTS: ${{ inputs.pytorch_extra_tests }}
           INPUT_TEST_ENV: ${{ inputs.pytorch_test_env }}
-          DISPATCH_PR_NUMBER: ${{ github.event.client_payload.pr_number }}
-          DISPATCH_TOTAL_SHARDS: ${{ github.event.client_payload.total_shards }}
-          DISPATCH_TEST_SUITE: ${{ github.event.client_payload.test_suite }}
-          DISPATCH_BUILD_FLAGS: ${{ github.event.client_payload.pytorch_build_flags }}
-          DISPATCH_EXTRA_TESTS: ${{ github.event.client_payload.pytorch_extra_tests }}
-          DISPATCH_TEST_ENV: ${{ github.event.client_payload.pytorch_test_env }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
-          if [[ "$EVENT_NAME" == "repository_dispatch" ]]; then
-            NUMBER=$DISPATCH_PR_NUMBER
-            TOTAL_SHARDS=${DISPATCH_TOTAL_SHARDS:-4}
-            TEST_SUITE=${DISPATCH_TEST_SUITE:-core}
-            BUILD_FLAGS=$DISPATCH_BUILD_FLAGS
-            EXTRA_TESTS=$DISPATCH_EXTRA_TESTS
-            TEST_ENV=$DISPATCH_TEST_ENV
-          else
-            NUMBER=$INPUT_PR_NUMBER
-            TOTAL_SHARDS=$INPUT_TOTAL_SHARDS
-            TEST_SUITE=$INPUT_TEST_SUITE
-            BUILD_FLAGS=$INPUT_BUILD_FLAGS
-            EXTRA_TESTS=$INPUT_EXTRA_TESTS
-            TEST_ENV=$INPUT_TEST_ENV
-            TEST_ENV=${TEST_ENV//,/$'\n'}
-          fi
+          NUMBER=$INPUT_PR_NUMBER
+          EXPECTED_HEAD_SHA=$INPUT_EXPECTED_HEAD_SHA
+          TOTAL_SHARDS=$INPUT_TOTAL_SHARDS
+          TEST_SUITE=$INPUT_TEST_SUITE
+          BUILD_FLAGS=$INPUT_BUILD_FLAGS
+          EXTRA_TESTS=$INPUT_EXTRA_TESTS
+          TEST_ENV=$INPUT_TEST_ENV
+          TEST_ENV=${TEST_ENV//,/$'\n'}
 
           [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]]
+          if [[ -n "$EXPECTED_HEAD_SHA" && ! "$EXPECTED_HEAD_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "ERROR: expected_head_sha must be a full commit SHA" >&2
+            exit 2
+          fi
           [[ "$TOTAL_SHARDS" =~ ^[1-9][0-9]*$ ]]
           [[ "$TEST_SUITE" =~ ^(core|full)$ ]]
 
@@ -158,6 +150,10 @@ jobs:
           HEAD_SHA=$(jq -r '.head.sha' <<< "$PR_JSON")
           [[ "$BASE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]
           [[ "$HEAD_SHA" =~ ^[0-9a-fA-F]{40}$ ]]
+          if [[ -n "$EXPECTED_HEAD_SHA" && "${HEAD_SHA,,}" != "${EXPECTED_HEAD_SHA,,}" ]]; then
+            echo "ERROR: PR head changed after the CRCR dispatch" >&2
+            exit 1
+          fi
 
           echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
           echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"

@@ -4,8 +4,14 @@ This repository provides the GitHub-side integration for running RuyiCI PyTorch 
 
 It connects GitHub events to the existing RuyiCI Jenkins infrastructure, allowing upstream PyTorch Pull Requests to trigger builds and tests on RISC-V hardware.
 
-The manual workflow and `repository_dispatch` payload accept
-`pytorch_build_flags` as newline-separated build environment assignments. Only
+The official CRCR receiver listens for `push` and `pull_request` dispatches. At
+L1 it starts the existing Jenkins-backed workflow only for
+`refs/tags/ciflow/riscv64/<PR number>` pushes. It uses four core-test shards and
+does not accept build flags, extra tests, or test environment values from the
+dispatch payload. Other events are validated and ignored.
+
+The manual workflow accepts `pytorch_build_flags` as newline-separated build
+environment assignments. Only
 names beginning with `USE_`, `BUILD_`, `CMAKE_`, or `TORCH_` are accepted. For
 example:
 
@@ -17,12 +23,10 @@ BUILD_TEST=0
 The workflow prints only these validated assignments. It never prints the full
 environment, which contains the Jenkins API token.
 
-Additional tests and their runtime environment can be supplied with
-`pytorch_extra_tests` and `pytorch_test_env`. The manual workflow uses a
-single-line field, so enter comma-separated assignments there; commas cannot
-be included in manual-input values. A `repository_dispatch` payload continues
-to use newline-separated assignments and preserves commas in values. For
-torq-tile, use:
+Additional tests can be supplied manually with `pytorch_extra_tests`, using one
+entry per line. The GitHub manual input for `pytorch_test_env` is a single-line
+field, so enter multiple assignments separated by commas. Commas are not
+supported inside manual-input values. For torq-tile, use:
 
 ```text
 pytorch_extra_tests:
@@ -30,4 +34,10 @@ test_torq_tile
 
 pytorch_test_env:
 OPENBLAS_CORETYPE=RISCV64_GENERIC,PYTORCH_TEST_WITH_TORQ_TILE=1,TORCH_TORQ_TILE=1
+```
+
+The CRCR payload validator can be tested without network or Jenkins access:
+
+```bash
+python3 -m unittest discover -s scripts -p 'test_*.py' -v
 ```
