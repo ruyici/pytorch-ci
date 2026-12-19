@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 
+import json
+import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
-from validate_crcr_event import validate
+from validate_crcr_event import main, validate
 
 
 SHA = "a" * 40
@@ -26,6 +31,27 @@ def event(event_type="push", **payload_overrides):
 
 
 class ValidateCrcrEventTest(unittest.TestCase):
+    def test_cli_writes_outputs_when_dispatch_action_is_provided(self):
+        with tempfile.TemporaryDirectory() as directory:
+            event_path = Path(directory) / "event.json"
+            output_path = Path(directory) / "output"
+            event_path.write_text(json.dumps(event()), encoding="utf-8")
+            with patch.object(
+                sys,
+                "argv",
+                ["validate_crcr_event.py", str(event_path), str(output_path), "push"],
+            ):
+                self.assertEqual(main(), 0)
+            self.assertEqual(
+                output_path.read_text(encoding="utf-8").splitlines(),
+                [
+                    "run_ci=true",
+                    "reason=ciflow/riscv64 tag",
+                    "pr_number=193334",
+                    f"head_sha={SHA}",
+                ],
+            )
+
     def test_valid_riscv64_tag(self):
         self.assertEqual(
             validate(event()),

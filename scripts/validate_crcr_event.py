@@ -90,7 +90,7 @@ def main() -> int:
             outputs = validate(
                 json.load(event_file), sys.argv[3] if len(sys.argv) == 4 else None
             )
-        if len(sys.argv) == 3:
+        if len(sys.argv) >= 3:
             write_outputs(Path(sys.argv[2]), outputs)
         else:
             print(json.dumps(outputs, sort_keys=True))
