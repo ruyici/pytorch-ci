@@ -4,11 +4,12 @@ This repository provides the GitHub-side integration for running RuyiCI PyTorch 
 
 It connects GitHub events to the existing RuyiCI Jenkins infrastructure, allowing upstream PyTorch Pull Requests to trigger builds and tests on RISC-V hardware.
 
-The official CRCR receiver listens for `push` and `pull_request` dispatches. At
-L1 it starts the existing Jenkins-backed workflow only for
+The official CRCR receiver listens only for `push` dispatches and pre-filters
+events at the GitHub Actions job level before provisioning a runner. At L1 it
+starts the existing Jenkins-backed workflow only for non-deleted
 `refs/tags/ciflow/riscv64/<PR number>` pushes. It uses four core-test shards and
 does not accept build flags, extra tests, or test environment values from the
-dispatch payload. Other events are validated and ignored.
+dispatch payload. Unrelated push events are skipped without starting a runner.
 
 The manual workflow accepts `pytorch_build_flags` as newline-separated build
 environment assignments. Only

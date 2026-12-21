@@ -2,7 +2,7 @@ name: PyTorch Out-of-Tree Dispatch
 
 on:
   repository_dispatch:
-    types: [pull_request, push]
+    types: [push]
 
 permissions:
   actions: write
@@ -10,6 +10,10 @@ permissions:
 
 jobs:
   receive:
+    if: >-
+      github.event.client_payload.event_type == 'push' &&
+      !github.event.client_payload.payload.deleted &&
+      startsWith(github.event.client_payload.payload.ref, 'refs/tags/ciflow/riscv64/')
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout receiver

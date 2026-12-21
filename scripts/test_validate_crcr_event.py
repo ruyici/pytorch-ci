@@ -71,9 +71,12 @@ class ValidateCrcrEventTest(unittest.TestCase):
         result = validate(event(deleted=True, after="0" * 40))
         self.assertEqual(result["run_ci"], "false")
 
-    def test_pull_request_is_ignored(self):
-        result = validate(event("pull_request", action="synchronize"))
-        self.assertEqual(result["run_ci"], "false")
+    def test_non_push_event_types_are_rejected(self):
+        for event_type in ("pull_request", "release", "", None, 42):
+            with self.subTest(event_type=event_type), self.assertRaisesRegex(
+                ValueError, "event_type must be push"
+            ):
+                validate(event(event_type))
 
     def test_dispatch_action_must_match_event_type(self):
         with self.assertRaisesRegex(ValueError, "action"):
