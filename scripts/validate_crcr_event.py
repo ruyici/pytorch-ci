@@ -36,10 +36,8 @@ def validate(event: object, dispatch_action: str | None = None) -> dict[str, str
     event_type = client_payload.get("event_type")
     if dispatch_action is not None and dispatch_action != event_type:
         raise ValueError("repository dispatch action does not match event_type")
-    if event_type == "pull_request":
-        return {"run_ci": "false", "reason": "pull_request events are not run at L1"}
     if event_type != "push":
-        raise ValueError("event_type must be push or pull_request")
+        raise ValueError("event_type must be push")
 
     deleted = payload.get("deleted")
     if not isinstance(deleted, bool):
