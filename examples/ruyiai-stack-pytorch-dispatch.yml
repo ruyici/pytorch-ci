@@ -1,0 +1,111 @@
+# Copy this file to RuyiAI-Stack/pytorch as:
+#   .github/workflows/dispatch-ruyici-riscv64.yml
+#
+# Required repository secret in RuyiAI-Stack/pytorch:
+#   RUYICI_DISPATCH_TOKEN: Fine-grained PAT with "Contents: Read and write"
+#   permission on ruyici/pytorch-ci (used only to call repository_dispatch).
+#
+# Security note: This workflow intentionally does NOT check out untrusted PR code.
+
+name: Trigger RuyiCI RISC-V CI
+
+on:
+  push:
+    branches: [riscv]
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch:
+    name: dispatch-to-ruyici-pytorch-ci
+    if: >-
+      github.repository == 'RuyiAI-Stack/pytorch' &&
+      (
+        github.event_name == 'push' ||
+        !github.event.pull_request.draft ||
+        contains(github.event.pull_request.title, '[run-ci]') ||
+        contains(github.event.pull_request.title, '[ci]') ||
+        contains(github.event.pull_request.labels.*.name, 'run-ci')
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Forward PR or push event to ruyici/pytorch-ci
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RUYICI_DISPATCH_TOKEN }}
+          CI_REPO: ruyici/pytorch-ci
+          SOURCE_EVENT_NAME: ${{ github.event_name }}
+          DELIVERY_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::error::Missing RUYICI_DISPATCH_TOKEN secret"
+            exit 1
+          fi
+
+          if [[ "$SOURCE_EVENT_NAME" == "push" ]]; then
+            jq -n \
+              --arg delivery_id "$DELIVERY_ID" \
+              --slurpfile event "$GITHUB_EVENT_PATH" \
+              '{
+                event_type: "push",
+                client_payload: {
+                  event_type: "push",
+                  delivery_id: $delivery_id,
+                  payload: {
+                    ref: $event[0].ref,
+                    before: $event[0].before,
+                    after: $event[0].after,
+                    deleted: ($event[0].deleted // false),
+                    forced: ($event[0].forced // false),
+                    head_commit: {
+                      message: ($event[0].head_commit.message // "")
+                    },
+                    repository: {
+                      full_name: $event[0].repository.full_name
+                    }
+                  }
+                }
+              }' > dispatch.json
+          else
+            jq -n \
+              --arg delivery_id "$DELIVERY_ID" \
+              --slurpfile event "$GITHUB_EVENT_PATH" \
+              '{
+                event_type: "pull_request",
+                client_payload: {
+                  event_type: "pull_request",
+                  delivery_id: $delivery_id,
+                  payload: {
+                    action: $event[0].action,
+                    repository: {
+                      full_name: $event[0].repository.full_name
+                    },
+                    pull_request: {
+                      number: $event[0].pull_request.number,
+                      state: $event[0].pull_request.state,
+                      draft: $event[0].pull_request.draft,
+                      title: $event[0].pull_request.title,
+                      labels: [($event[0].pull_request.labels // [])[] | {name: .name}],
+                      base: {
+                        sha: $event[0].pull_request.base.sha,
+                        ref: $event[0].pull_request.base.ref
+                      },
+                      head: {
+                        sha: $event[0].pull_request.head.sha,
+                        ref: $event[0].pull_request.head.ref
+                      }
+                    }
+                  }
+                }
+              }' > dispatch.json
+          fi
+
+          gh api \
+            --method POST \
+            "/repos/${CI_REPO}/dispatches" \
+            --input dispatch.json

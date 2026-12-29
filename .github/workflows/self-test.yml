@@ -1,0 +1,84 @@
+name: CI Self-Test
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/**"
+      - "examples/**"
+      - "scripts/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/**"
+      - "examples/**"
+      - "scripts/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: self-test-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: unit-tests-and-workflow-lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Run Python unit tests
+        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
+      - name: Compile Python scripts
+        run: python3 -m py_compile scripts/*.py
+
+      - name: Validate workflow YAML and embedded shell scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          import subprocess
+          import shutil
+          import tempfile
+          import yaml
+
+          has_shellcheck = shutil.which("shellcheck") is not None
+          yaml_files = sorted(
+              [
+                  *pathlib.Path(".github/workflows").glob("*.yml"),
+                  *pathlib.Path("examples").glob("*.yml"),
+              ]
+          )
+          assert yaml_files, "No workflow YAML files found"
+
+          for path in yaml_files:
+              data = yaml.safe_load(path.read_text(encoding="utf-8"))
+              assert isinstance(data, dict) and "jobs" in data, f"Invalid workflow: {path}"
+              for job_name, job in data["jobs"].items():
+                  for idx, step in enumerate(job.get("steps", [])):
+                      script = step.get("run")
+                      if not isinstance(script, str):
+                          continue
+                      expr_open = "$" + "{{"
+                      assert expr_open not in script, (
+                          f"Direct expression interpolation in run step {path}:{job_name}[{idx}]; "
+                          "pass values through env instead"
+                      )
+                      with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as tmp:
+                          tmp.write("#!/usr/bin/env bash\n" + script + "\n")
+                          tmp_path = tmp.name
+                      try:
+                          subprocess.run(["bash", "-n", tmp_path], check=True)
+                          if has_shellcheck:
+                              subprocess.run(
+                                  ["shellcheck", "--severity=warning", tmp_path], check=True
+                              )
+                      finally:
+                          pathlib.Path(tmp_path).unlink(missing_ok=True)
+              print(f"Validated {path}")
+          PY

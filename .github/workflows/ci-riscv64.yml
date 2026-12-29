@@ -1,0 +1,268 @@
+name: PyTorch RISC-V CI
+
+run-name: >-
+  PyTorch RISC-V CI ${{
+    (inputs.pr_number && format('| PR #{0} ({1})', inputs.pr_number, inputs.test_suite)) ||
+    (inputs.head_sha && format('| SHA {0} ({1})', inputs.head_sha, inputs.test_suite)) ||
+    (github.event.client_payload.pull_request.number && format('| PR #{0}', github.event.client_payload.pull_request.number)) ||
+    (github.event.client_payload.payload.pull_request.number && format('| PR #{0}', github.event.client_payload.payload.pull_request.number)) ||
+    (github.event.client_payload.ref && format('| push {0}', github.event.client_payload.ref)) ||
+    (github.event.client_payload.payload.ref && format('| push {0}', github.event.client_payload.payload.ref)) ||
+    format('| {0}', github.event_name)
+  }}
+
+on:
+  repository_dispatch:
+    types: [pull_request, push]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: RuyiAI-Stack/pytorch PR number (optional when head_sha is set)
+        default: ""
+        required: false
+        type: string
+      base_sha:
+        description: RuyiAI-Stack/pytorch base commit SHA (7-40 hex; optional, auto-uses PR base or head parent)
+        default: ""
+        required: false
+        type: string
+      head_sha:
+        description: RuyiAI-Stack/pytorch head commit SHA (7-40 hex; optional expected SHA check for PR, required without pr_number)
+        default: ""
+        required: false
+        type: string
+      total_shards:
+        description: Number of core-test shards (1-64)
+        default: "4"
+        required: true
+        type: string
+      test_suite:
+        description: Test suite selection
+        default: core
+        required: true
+        type: choice
+        options: [core, full]
+      pytorch_build_flags:
+        description: Optional build flags (USE_*, BUILD_*, CMAKE_*, TORCH_*), comma or newline separated
+        default: ""
+        required: false
+        type: string
+      pytorch_extra_tests:
+        description: Optional additional tests, comma or newline separated
+        default: ""
+        required: false
+        type: string
+      pytorch_test_env:
+        description: Optional test environment assignments (NAME=VALUE), comma or newline separated
+        default: ""
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: resolve-ci-target
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.action == 'pull_request' &&
+        (
+          (
+            github.event.client_payload.repository.full_name == 'RuyiAI-Stack/pytorch' &&
+            contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.client_payload.action)
+          ) ||
+          (
+            github.event.client_payload.payload.repository.full_name == 'RuyiAI-Stack/pytorch' &&
+            contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.client_payload.payload.action)
+          )
+        )
+      ) ||
+      (
+        github.event.action == 'push' &&
+        (
+          (
+            github.event.client_payload.repository.full_name == 'RuyiAI-Stack/pytorch' &&
+            !github.event.client_payload.deleted &&
+            startsWith(github.event.client_payload.ref, 'refs/heads/') &&
+            (vars.PUSH_BRANCHES != '' || github.event.client_payload.ref == 'refs/heads/riscv')
+          ) ||
+          (
+            github.event.client_payload.payload.repository.full_name == 'RuyiAI-Stack/pytorch' &&
+            !github.event.client_payload.payload.deleted &&
+            startsWith(github.event.client_payload.payload.ref, 'refs/heads/') &&
+            (vars.PUSH_BRANCHES != '' || github.event.client_payload.payload.ref == 'refs/heads/riscv')
+          )
+        )
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      run_ci: ${{ steps.resolve.outputs.run_ci }}
+      reason: ${{ steps.resolve.outputs.reason }}
+      target_repo: ${{ steps.resolve.outputs.target_repo }}
+      pr_number: ${{ steps.resolve.outputs.pr_number }}
+      branch: ${{ steps.resolve.outputs.branch }}
+      base_sha: ${{ steps.resolve.outputs.base_sha }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      total_shards: ${{ steps.resolve.outputs.total_shards }}
+      test_suite: ${{ steps.resolve.outputs.test_suite }}
+      concurrency_key: ${{ steps.resolve.outputs.concurrency_key }}
+      build_flags: ${{ steps.resolve.outputs.build_flags }}
+      extra_tests: ${{ steps.resolve.outputs.extra_tests }}
+      test_env: ${{ steps.resolve.outputs.test_env }}
+    steps:
+      - name: Checkout CI repository
+        uses: actions/checkout@v6
+
+      - name: Resolve and validate CI target
+        id: resolve
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_ACTION: ${{ github.event.action }}
+          PUSH_BRANCHES: ${{ vars.PUSH_BRANCHES || 'riscv' }}
+          SKIP_DRAFT_PRS: ${{ vars.SKIP_DRAFT_PRS || 'true' }}
+          SKIP_DOCS_ONLY: ${{ vars.SKIP_DOCS_ONLY || 'true' }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+          INPUT_BASE_SHA: ${{ inputs.base_sha }}
+          INPUT_HEAD_SHA: ${{ inputs.head_sha }}
+          INPUT_TOTAL_SHARDS: ${{ inputs.total_shards }}
+          INPUT_TEST_SUITE: ${{ inputs.test_suite }}
+          INPUT_BUILD_FLAGS: ${{ inputs.pytorch_build_flags }}
+          INPUT_EXTRA_TESTS: ${{ inputs.pytorch_extra_tests }}
+          INPUT_TEST_ENV: ${{ inputs.pytorch_test_env }}
+          GH_TOKEN: ${{ secrets.RUYIAI_GITHUB_TOKEN || secrets.RUYIAI_STATUS_TOKEN || github.token }}
+        run: python3 scripts/resolve_ci_target.py "$GITHUB_OUTPUT"
+
+  jenkins-ci:
+    name: pytorch-riscv64-jenkins-ci
+    needs: prepare
+    if: needs.prepare.outputs.run_ci == 'true'
+    runs-on: [self-hosted, linux, amd64]
+    environment: riscv64
+    timeout-minutes: 850
+    concurrency:
+      group: >-
+        riscv64-ci-${{
+          (needs.prepare.outputs.run_ci == 'true' && needs.prepare.outputs.concurrency_key) ||
+          github.run_id
+        }}
+      cancel-in-progress: ${{ needs.prepare.outputs.run_ci == 'true' }}
+
+    steps:
+      - name: Checkout CI scripts
+        uses: actions/checkout@v6
+
+      - name: Verify runner prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          for cmd in bash curl jq python3 tee; do
+            if ! command -v "$cmd" >/dev/null 2>&1; then
+              echo "::error::Missing required command on self-hosted runner: $cmd"
+              exit 1
+            fi
+          done
+          if [[ ! -f /home/jenkins/scripts/jenkins-run-crcr.sh ]]; then
+            echo "::error::Missing Jenkins trigger script: /home/jenkins/scripts/jenkins-run-crcr.sh"
+            exit 1
+          fi
+
+      - name: Verify target commit is still current after queue wait
+        id: freshness
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          BRANCH_NAME: ${{ needs.prepare.outputs.branch }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+          SKIP_DRAFT_PRS: ${{ vars.SKIP_DRAFT_PRS || 'true' }}
+          GH_TOKEN: ${{ secrets.RUYIAI_GITHUB_TOKEN || secrets.RUYIAI_STATUS_TOKEN || github.token }}
+        run: python3 scripts/resolve_ci_target.py --verify-fresh "$GITHUB_OUTPUT"
+
+      - name: Report pending commit status
+        if: steps.freshness.outputs.fresh == 'true'
+        shell: bash
+        env:
+          STATUS_TOKEN: ${{ secrets.RUYIAI_STATUS_TOKEN }}
+          TARGET_REPO: ${{ needs.prepare.outputs.target_repo }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+          TEST_SUITE: ${{ needs.prepare.outputs.test_suite }}
+          STATUS_STATE: pending
+          STATUS_DESCRIPTION: Running RISC-V Jenkins CI (${{ needs.prepare.outputs.test_suite }})
+          STATUS_TARGET_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/report_commit_status.py
+
+      - name: Trigger Jenkins and stream results
+        id: jenkins
+        if: steps.freshness.outputs.fresh == 'true'
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.JENKINS_API_TOKEN }}
+          BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          TOTAL_SHARDS: ${{ needs.prepare.outputs.total_shards }}
+          TEST_SUITE: ${{ needs.prepare.outputs.test_suite }}
+          BUILD_FLAGS: ${{ needs.prepare.outputs.build_flags }}
+          EXTRA_TESTS: ${{ needs.prepare.outputs.extra_tests }}
+          TEST_ENV: ${{ needs.prepare.outputs.test_env }}
+        run: |
+          set -euo pipefail
+
+          set +e
+          bash /home/jenkins/scripts/jenkins-run-crcr.sh \
+            "$BASE_SHA" \
+            "$HEAD_SHA" \
+            "$PR_NUMBER" \
+            "$TOTAL_SHARDS" \
+            0 \
+            "$TEST_SUITE" \
+            wheel \
+            "$BUILD_FLAGS" \
+            "$EXTRA_TESTS" \
+            "$TEST_ENV" | tee jenkins.log
+          JENKINS_RC=${PIPESTATUS[0]}
+          set -e
+
+          echo "jenkins_rc=$JENKINS_RC" >> "$GITHUB_OUTPUT"
+
+      - name: Validate CI result and publish summary
+        id: eval
+        if: steps.freshness.outputs.fresh == 'true'
+        shell: bash
+        env:
+          JENKINS_RC: ${{ steps.jenkins.outputs.jenkins_rc || '1' }}
+          TARGET_REPO: ${{ needs.prepare.outputs.target_repo }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+          TEST_SUITE: ${{ needs.prepare.outputs.test_suite }}
+        run: python3 scripts/evaluate_ci_result.py jenkins.log "$JENKINS_RC"
+
+      - name: Archive Jenkins log and statistics
+        if: always() && steps.freshness.outputs.fresh == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: riscv64-ci-${{ needs.prepare.outputs.concurrency_key }}-${{ github.run_id }}
+          path: |
+            jenkins.log
+            ci-stat.json
+            core-stat.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Report final commit status
+        if: always() && steps.freshness.outputs.fresh == 'true'
+        shell: bash
+        env:
+          STATUS_TOKEN: ${{ secrets.RUYIAI_STATUS_TOKEN }}
+          TARGET_REPO: ${{ needs.prepare.outputs.target_repo }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+          TEST_SUITE: ${{ needs.prepare.outputs.test_suite }}
+          STATUS_STATE: ${{ steps.eval.outputs.ci_status || (job.status == 'cancelled' && 'error') || 'failure' }}
+          STATUS_DESCRIPTION: ${{ steps.eval.outputs.status_description || (job.status == 'cancelled' && 'CI run cancelled or superseded') || 'CI execution failed' }}
+          STATUS_TARGET_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/report_commit_status.py

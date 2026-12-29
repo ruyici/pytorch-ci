@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+jenkins.log
+ci-stat.json
+core-stat.json
